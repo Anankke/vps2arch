@@ -406,8 +406,41 @@ get_default_route() {
 	'
 }
 
+# Statically configured global IPv6 on $1 (no RA/DHCPv6 or privacy addresses).
+get_static_v6_addresses() {
+	ip -6 -o addr show dev "$1" scope global 2>/dev/null | awk '
+		$3 == "inet6" {
+			keep = 1
+			for (i = 5; i <= NF; i++) {
+				if ($i == "temporary" || $i == "dynamic") keep = 0
+			}
+			if (keep) print $4
+		}
+	'
+}
+
+# Gateway of a non-RA IPv6 default route on device $1.
+get_static_v6_gateway() {
+	ip -6 route show default 2>/dev/null | awk -v dev="$1" '
+		$1 == "default" {
+			gateway = device = ""
+			usable = 1
+			for (i = 2; i <= NF; i++) {
+				if ($i == "via") gateway = $(i + 1)
+				if ($i == "dev") device = $(i + 1)
+				if ($i == "linkdown") usable = 0
+				if ($i == "proto" && $(i + 1) == "ra") usable = 0
+			}
+			if (usable && gateway != "" && device == dev) {
+				print gateway
+				exit
+			}
+		}
+	'
+}
+
 configure_network() {
-	local gateway dev ip route
+	local gateway dev ip route gateway6 ip6
 
 	route=$(get_default_route -4)
 	if [ -n "$route" ]; then
@@ -415,6 +448,9 @@ configure_network() {
 		gateway=$1
 		dev=$2
 		set -- $(ip -4 addr show dev "$dev" | awk '($1 == "inet") { print $2 }')
+		# Keep static IPv6 on the same interface as well
+		gateway6=$(get_static_v6_gateway "$dev")
+		ip6=$(get_static_v6_addresses "$dev")
 	else
 		route=$(get_default_route -6)
 		if [ -z "$route" ]; then
@@ -449,6 +485,14 @@ configure_network() {
 			EOF
 			for ip in $ip; do
 				echo "Address=$ip"
+			done >> /etc/systemd/network/default.network
+		fi
+		if [ -n "$ip6" ]; then
+			if [ -n "$gateway6" ]; then
+				echo "Gateway=$gateway6" >> /etc/systemd/network/default.network
+			fi
+			for ip6 in $ip6; do
+				echo "Address=$ip6"
 			done >> /etc/systemd/network/default.network
 		fi
 		systemctl enable systemd-networkd
