@@ -56,7 +56,7 @@ get_country() {
 
 get_mirror_candidates() {
 	local country="$1"
-	_download "https://archlinux.org/mirrorlist/?country=$country&protocol=http&protocol=https&ip_version=4&use_mirror_status=on" 2>/dev/null |
+	_download "https://archlinux.org/mirrorlist/?country=$country&protocol=https&ip_version=4&use_mirror_status=on" 2>/dev/null |
 		sed -e 's/^#Server/Server/' -e '/^#/d' |
 		awk -F 'Server = ' '/^Server = / { sub(/\$repo.*/, "", $2); sub(/\/$/, "", $2); print $2 }' |
 		head -n 20
@@ -79,22 +79,6 @@ cpu_type=$(uname -m)
 is_openvz() { [ -d /proc/vz -a ! -d /proc/bc ]; }
 is_lxc() { grep -aqw container=lxc /proc/1/environ ; }
 has_landlock() { [ -e /sys/kernel/security/landlock ] ; }
-
-download() {
-	local path="$1" x= tmp status
-	shift
-	tmp=$(mktemp) || return 1
-	for x in $mirrors; do
-		if _download "$(mirror_url "$x" "$path")" > "$tmp"; then
-			cat "$tmp"
-			status=$?
-			rm -f "$tmp"
-			return "$status"
-		fi
-	done
-	rm -f "$tmp"
-	return 1
-}
 
 mirror_url() {
 	local base="${1%/}" path="${2#/}"
@@ -200,12 +184,22 @@ discard_stale_bootstrap_root() {
 }
 
 download_and_extract_bootstrap() {
-	local sha256 filename
+	local sha256 filename release host mirror
 	discard_stale_bootstrap_root
-	download iso/latest/sha256sums.txt | grep -E "[[:digit:]]-$cpu_type.tar.zst" > "sha256sums.txt"
+	# The sums come from Arch's own hosts, never from the third-party mirror that serves the tarball.
+	for host in https://archlinux.org https://geo.mirror.pkgbuild.com; do
+		_download "$host/iso/latest/sha256sums.txt" | grep -E "[[:digit:]]-$cpu_type.tar.zst" > "sha256sums.txt" && break
+	done
+	[ -s "sha256sums.txt" ] || { echo "No checksum of the Arch bootstrap tarball from Arch's own hosts" >&2; exit 1; }
 	read -r sha256 filename < "sha256sums.txt"
-	download "iso/latest/$filename" > "$filename"
-	sha256sum -c sha256sums.txt || exit 1
+	release=${filename#archlinux-bootstrap-}
+	release=${release%-"$cpu_type".tar.zst}
+	# The release's own directory, not latest: a mirror's latest can name another release than the sums do.
+	for mirror in $mirrors; do
+		_download "$(mirror_url "$mirror" "iso/$release/$filename")" > "$filename" && sha256sum -c sha256sums.txt && break
+		rm -f "$filename"
+	done
+	[ -f "$filename" ] || { echo "No mirror serves $filename with Arch's checksum" >&2; exit 1; }
 	tar -xpf "$filename"
 	rm -f "$filename"
 
@@ -608,7 +602,9 @@ while getopts ":b:m:n:h" opt; do
 done
 shift $((OPTIND - 1))
 
-[ -z "$mirrors" ] && mirrors=$(get_mirrors)
+[ -n "$mirrors" ] || mirrors=$(get_mirrors) || echo "No mirror list from archlinux.org; using Arch's own mirror alone" >&2
+# Arch's own mirror comes last: a country can have few https mirrors, and all of them can lag behind a new release.
+mirrors="$mirrors https://geo.mirror.pkgbuild.com"
 
 
 if is_openvz; then
