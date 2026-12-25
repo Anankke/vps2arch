@@ -440,7 +440,7 @@ get_static_v6_gateway() {
 }
 
 configure_network() {
-	local gateway dev ip route gateway6 ip6
+	local gateway dev ip route gateway6 ip6 dhcp=
 
 	route=$(get_default_route -4)
 	if [ -n "$route" ]; then
@@ -468,33 +468,19 @@ configure_network() {
 	if [ "$network" = "systemd-networkd" ]; then
 		# If interface has a DHCP-assigned IPv4, use DHCP; otherwise use static
 		if ip -4 addr show dev "$dev" | grep -qw dynamic; then
-			cat > /etc/systemd/network/default.network <<-EOF
-			[Match]
-			Name=$dev
-
-			[Network]
-			DHCP=yes
-			EOF
-		else
-			cat > /etc/systemd/network/default.network <<-EOF
-			[Match]
-			Name=$dev
-
-			[Network]
-			Gateway=$gateway
-			EOF
-			for ip in $ip; do
-				echo "Address=$ip"
-			done >> /etc/systemd/network/default.network
+			dhcp=1 gateway= ip=
 		fi
-		if [ -n "$ip6" ]; then
-			if [ -n "$gateway6" ]; then
-				echo "Gateway=$gateway6" >> /etc/systemd/network/default.network
-			fi
-			for ip6 in $ip6; do
-				echo "Address=$ip6"
-			done >> /etc/systemd/network/default.network
-		fi
+		[ -n "$ip6" ] || gateway6=
+		{
+			printf '[Match]\nName=%s\n\n[Network]\n' "$dev"
+			[ -z "$dhcp" ] || echo DHCP=yes
+			for ip in $ip $ip6; do echo "Address=$ip"; done
+			# Some providers assign a /32, or a gateway outside the prefix: networkd
+			# installs no default route there unless the gateway is declared on link.
+			for gateway in $gateway $gateway6; do
+				printf '\n[Route]\nGateway=%s\nGatewayOnLink=yes\n' "$gateway"
+			done
+		} > /etc/systemd/network/default.network
 		systemctl enable systemd-networkd
 	elif [ "$network" = "netctl" ]; then
 		# If interface has a DHCP-assigned IPv4, use DHCP; otherwise use static
